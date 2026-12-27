@@ -3,8 +3,8 @@
 # joints-per-frame motion the physics reads (metres, x toward the bag, y up).
 #   python pack.py <site_dir> idle=<dir>[:a-b] jab=<dir>[:a-b] cross=... kick=... teep=... knee=...
 # a-b picks frames a..b of that dir (inclusive), b-a the same backwards; a-b,c-d leaves out the frames between. Clips may come from different
-# shots: each is mirrored to face left, scaled to the same body size (his torso, shoulders
-# to hips, over the whole source clip: it barely changes with stance, unlike his height)
+# shots: each is mirrored to face left, scaled to the same upright standing height
+# (90th-percentile body pixel height across the selected frames, immune to hunched unused frames)
 # and set on the same floor and starting spot as the idle.
 import sys, os, json, cv2, numpy as np
 
@@ -12,7 +12,7 @@ NOSE_HEIGHT = 1.61  # metres, for a 1.72 m fighter
 DIR = -1  # every clip is turned to face left; the page mirrors him to face the bag
 COLS = 8
 # slower than filmed: at full speed a strike is a blink in text, and the short idle loop jitters
-SPEED = {"idle": 0.45, "jab": 0.4, "cross": 0.38, "knee": 0.5, "kick": 0.75, "teep": 0.8}
+SPEED = {"idle": 0.45, "jab": 0.55, "cross": 0.38, "knee": 0.5, "kick": 0.75, "teep": 0.8}
 NAMES = ["hips", "chest", "neck", "head", "crown", "lsh", "lel", "lwr", "lfist", "rsh", "rel", "rwr", "rfist",
          "lhip", "lknee", "lank", "lball", "ltoe", "rhip", "rknee", "rank", "rball", "rtoe"]
 FEET = [29, 30, 31, 32]
@@ -34,13 +34,12 @@ def load(spec):
     # a-b[,c-d...]: frame ranges, inclusive (leave out broken frames)
     idx = [i for part in rng.split(",") for i in frame_range(part)] if rng else list(range(len(LM)))
     ims = [cv2.imread(os.path.join(d, f"{i:03d}.png"), cv2.IMREAD_UNCHANGED) for i in idx]
-    torso = float(np.median(np.linalg.norm((LM[:, 11] + LM[:, 12]) / 2 - (LM[:, 23] + LM[:, 24]) / 2, axis=1)))
     LM = LM[idx]
     if np.mean(LM[:, [19, 20], 0]) > np.mean(LM[:, [23, 24], 0]):  # gloves right of the hips: faces right
         W = ims[0].shape[1]
         ims = [im[:, ::-1].copy() for im in ims]
         LM[..., 0] = W - 1 - LM[..., 0]
-    return name, ims, LM, c["fps"], torso
+    return name, ims, LM, c["fps"]
 
 
 def floor_and_mpp(LM):
@@ -143,10 +142,10 @@ def keep_body(alpha):
     return np.where(keep | (alpha <= 40), alpha, 0).astype(np.uint8)
 
 
-def sole_y(im):
-    """Lowest body pixel row: where his standing sole touches the floor in this frame."""
+def body_bounds(im):
+    """Top and bottom body pixel rows (crown and standing sole) for this frame."""
     ys = np.where(keep_body(im[..., 3]) > 40)[0]
-    return float(ys.max()) if len(ys) else float(im.shape[0] - 1)
+    return (float(ys.min()), float(ys.max())) if len(ys) else (0.0, float(im.shape[0] - 1))
 
 
 def pose(F):
@@ -158,18 +157,21 @@ def main():
     site, specs = sys.argv[1], sys.argv[2:]
     clips = [load(s) for s in specs]
     assert clips[0][0] == "idle", "the idle comes first: every other clip is fitted to it"
-    _, idle_ims, LI, fps, torso_ref = clips[0]
+    _, idle_ims, LI, fps = clips[0]
     floor_ref, mpp_ref = floor_and_mpp(LI)
-    sole_ref = float(np.median([sole_y(im) for im in idle_ims]))
+    idle_bounds = [body_bounds(im) for im in idle_ims]
+    height_ref = float(np.percentile([max(1.0, y1 - y0) for y0, y1 in idle_bounds], 90))
+    sole_ref = float(np.median([y1 for _, y1 in idle_bounds]))
     hip_ref = float((LI[0, 23, 0] + LI[0, 24, 0]) / 2)
 
-    # fit each clip to the idle: same scale, starting from the same spot, and ground each
-    # frame's standing sole to sole_ref so camera tilt or crop drift never sinks a foot
+    # fit each clip to the idle: same upright standing height, starting from the same spot,
+    # and ground each frame's standing sole to sole_ref so camera tilt or crop drift never sinks a foot
     fitted = []
-    for name, ims, LM, _, torso in clips:
-        s = torso_ref / torso
+    for name, ims, LM, _ in clips:
+        bounds = [body_bounds(im) for im in ims]
+        s = height_ref / float(np.percentile([max(1.0, y1 - y0) for y0, y1 in bounds], 90))
         dx = hip_ref - s * float((LM[0, 23, 0] + LM[0, 24, 0]) / 2)
-        dys = np.array([sole_ref - s * sole_y(im) for im in ims], np.float32)
+        dys = np.array([sole_ref - s * y1 for _, y1 in bounds], np.float32)
         LMf = LM * s
         LMf[..., 0] += dx
         LMf[..., 1] += dys[:, None]
