@@ -4,6 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#fbfaf7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Jacky">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
   <title>Jacky Chen</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -16,6 +22,8 @@
     header { display: flex; justify-content: space-between; padding: max(1.5rem, env(safe-area-inset-top)) max(1.75rem, env(safe-area-inset-right)) 0 max(1.75rem, env(safe-area-inset-left)); }
     header h1 { font-size: 16px; font-weight: 600; letter-spacing: 0.01em; line-height: 1.4; }
     header h1 a, .out a { text-decoration: none; }
+    .back { display: inline-block; margin-top: 0.2rem; font-size: 13px; color: var(--fg-2); text-decoration: none; line-height: 1.4; }
+    .back:hover { color: var(--fg); }
     .out a { font-size: 13px; color: var(--fg-2); line-height: 1.4; }
     .out a:hover { color: var(--fg); }
     .out { display: grid; justify-items: end; gap: 0.15rem; }
@@ -33,6 +41,7 @@
   <header>
     <div>
       <h1><a href="./">Jacky Chen</a></h1>
+      <a class="back" href="./">&larr; back</a>
     </div>
     <nav class="out" aria-label="Elsewhere"><a href="https://www.linkedin.com/in/jacky-chen-sbu/">linkedin</a><a href="https://github.com/hfbgk321">github</a><a href="mailto:jacky.chen9846@gmail.com">email</a></nav>
   </header>

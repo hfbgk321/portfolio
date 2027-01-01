@@ -667,6 +667,7 @@ function frame(now) {
   paint(now, currentPose(now));
   toGlyphs();
   draw();
+  if (!document.body.classList.contains("ready")) document.body.classList.add("ready");
   requestAnimationFrame(frame);
 }
 
