@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import {
   clipPose, blendPose, strikeWeight, placed, view, strikePoint, duration, hitTime, POWER,
-  START_X, BAG, reachShift, stepWeight, STEP_MAX, touches, backLimit, stepBag, hitBag, buildLut, lutIndex, ink, inkScale, hull, cellGrid, clampX,
+  START_X, BAG, reachShift, stepWeight, STEP_MAX, touches, backLimit, stepBag, hitBag, predictBag, canLand, demoTargetX, buildLut, lutIndex, ink, inkScale, hull, cellGrid, clampX,
 } from "./lib.js";
 
 const MOTION = JSON.parse(fs.readFileSync(new URL("./motion.json", import.meta.url)));
@@ -89,6 +89,17 @@ test("every strike lands from the starting spot", () => {
   assert.deepEqual(hits, STRIKES);
 });
 
+test("reachShift steps further forward when the bag has swung away", () => {
+  // given
+  const clip = MOTION.clips.jab;
+  // when
+  const atRest = reachShift(MOTION, clip, START_X, 0);
+  const swung = reachShift(MOTION, clip, START_X, 0.15);
+  // then
+  assert.ok(swung > atRest, `expected swung ${swung} > atRest ${atRest}`);
+  assert.ok(swung <= STEP_MAX);
+});
+
 function depthAt(name, x) {
   const clip = MOTION.clips[name];
   const pose = placed(clipPose(MOTION, clip, hitTime(clip)), x + reachShift(MOTION, clip, x));
@@ -106,7 +117,7 @@ test("from the start every strike lands just into the bag's face", () => {
 
 test("from any spot the fighter can stand on, no strike goes through the bag", () => {
   // given
-  const spots = [START_X + 0.12, START_X, START_X - 0.2, START_X - 0.5, START_X - 1.1];
+  const spots = [START_X + 0.34, START_X, START_X - 0.2, START_X - 0.5, START_X - 1.1];
   // when
   const deepest = Math.max(...spots.flatMap((x) => STRIKES.map((name) => depthAt(name, x))));
   // then
@@ -172,7 +183,7 @@ test("stepping stops at the bag and a long step back", () => {
   // when
   const near = clampX(tooClose), far = clampX(tooFar);
   // then
-  assert.equal(near, START_X + 0.12);
+  assert.equal(near, START_X + 0.34);
   assert.equal(far, START_X - 1.1);
 });
 
@@ -197,6 +208,25 @@ test("the bag bounces off the fighter instead of passing through", () => {
   // then
   assert.equal(after.theta, limit);
   assert.ok(after.omega > 0);
+});
+
+test("demo mode walks toward the bag and refuses to throw until the strike will land", () => {
+  // given: a jab offset and a fighter standing far back, plus a bag swung far away
+  const jab = [0.78, 1.45, 0], knee = [0.38, 1.18, 0];
+  const farBag = { theta: 0.45, omega: 0.6, wobble: 0, wobbleV: 0 };
+  // when
+  const fromFarBack = canLand(REST, START_X - 0.8, jab, 0.13, backLimit(START_X - 0.8));
+  const atSwungBag = canLand(farBag, START_X, jab, 0.13, backLimit(START_X));
+  const inRange = canLand(REST, START_X, jab, 0.13, backLimit(START_X));
+  const kneeTarget = demoTargetX(REST, knee, 0.13, backLimit(START_X));
+  const bagLater = predictBag(hitBag(REST, [0.71, 1.0], POWER.teep), 0.25, backLimit(START_X));
+  // then
+  assert.equal(fromFarBack, false);
+  assert.equal(atSwungBag, false);
+  assert.equal(inRange, true);
+  assert.ok(kneeTarget > START_X + 0.25, `expected knee target near clinch, got ${kneeTarget}`);
+  assert.ok(canLand(REST, kneeTarget, knee, 0.13, backLimit(kneeTarget)));
+  assert.ok(bagLater.theta > 0.15);
 });
 
 test("the lookup picks glyphs by where their ink sits", () => {

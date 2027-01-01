@@ -191,6 +191,29 @@ def cross_clip_jab(donor_dir, donor_i, out_dir):
         sh_m = (L[11] + L[12]) / 2
         hip_m = (L[23] + L[24]) / 2
         if ext > 0:
+            # step the lead leg forward and push the rear leg back so the feet split into an athletic jab stride
+            below = np.clip((Pb[..., 1] - (hip_m[1] + 0.24 * tb)) / 14.0, 0.0, 1.0)
+            # front leg is whichever ankle is further toward fwd (teep 4-5: right/bare leg is front)
+            f_s = "l" if ((L[27] - L[28]) @ fwd) > 0 else "r"
+            r_s = "r" if f_s == "l" else "l"
+            jf, jr = J[f_s], J[r_s]
+            df = np.minimum(seg_dist(Pb, L[jf["hip"]], L[jf["kn"]]),
+                            np.minimum(seg_dist(Pb, L[jf["kn"]], L[jf["an"]]), seg_dist(Pb, L[jf["an"]], L[jf["to"]])))
+            dr = np.minimum(seg_dist(Pb, L[jr["hip"]], L[jr["kn"]]),
+                            np.minimum(seg_dist(Pb, L[jr["kn"]], L[jr["an"]]), seg_dist(Pb, L[jr["an"]], L[jr["to"]])))
+            f_w = below * (df <= dr).astype(np.float32)
+            r_w = below * (dr < df).astype(np.float32)
+            Rf = rot_about(L[jf["hip"]], -0.22 * ext * face_b)
+            Rr = rot_about(L[jr["hip"]], +0.16 * ext * face_b)
+            fr, fa = cv2.warpAffine(rgb, Rf, a.shape[::-1]), cv2.warpAffine((a.astype(np.float32) * f_w).astype(np.uint8), Rf, a.shape[::-1])
+            rr, ra = cv2.warpAffine(rgb, Rr, a.shape[::-1]), cv2.warpAffine((a.astype(np.float32) * r_w).astype(np.uint8), Rr, a.shape[::-1])
+            a_top = (a.astype(np.float32) * (1.0 - below)).astype(np.uint8)
+            rgb_legs, a_legs = paste(rr, ra, fr, fa)
+            rgb, a = paste(rgb_legs, a_legs, rgb, a_top)
+            for k in ("kn", "an", "he", "to"):
+                T[jf[k]] = (Rf[:, :2] @ T[jf[k]]) + Rf[:, 2]
+                T[jr[k]] = (Rr[:, :2] @ T[jr[k]]) + Rr[:, 2]
+
             # clear the protruding bent lead elbow/forearm and extended front glove,
             # while keeping head/chin AND the rear guard glove tucked under the chin
             ty = np.clip((Pb[..., 1] - sh_m[1]) / (hip_m[1] - sh_m[1] or 1), 0.0, 1.0)
@@ -233,8 +256,310 @@ def cross_clip_jab(donor_dir, donor_i, out_dir):
     print("jab (cross-clip)", len(marks), "frames, hit 3, donor", donor_dir, donor_i, "reach", round(reach, 1))
 
 
+def spear_knee(out_dir):
+    """Build a Muay Thai dagger spear knee (khao trong) from a teep clip: fold the raised
+    shin tightly back under the thigh, drive the hips forward over the planted standing
+    foot while leaning the torso back into a sharp `<` wedge, hold the thrust so the
+    dagger knee clearly buries into the bag, and darken overhead glare on the thigh."""
+    face = facing(LMS)
+    tb = torso_len(LMS)
+    ref_i = min(3, len(LMS) - 1)
+    _, a0 = img(ref_i)
+    P = grid(a0.shape)
+    # stance (3) -> snap chamber (23) -> drive (11) -> 3-frame dagger thrust (11 x3) -> retract (23->5->3)
+    specs = [
+        (3,  0.00, 0.00, 0.00),
+        (23, 0.70, 0.04, 0.08),
+        (11, 0.95, 0.12, 0.18),
+        (11, 1.05, 0.18, 0.26),
+        (11, 1.12, 0.23, 0.32),
+        (11, 1.05, 0.19, 0.27),
+        (23, 0.65, 0.04, 0.08),
+        (5,  0.00, 0.00, 0.00),
+        (3,  0.00, 0.00, 0.00),
+    ]
+    marks = []
+    hit_joint = 25
+    # lock the reported hip anchor across the dagger thrust frames so the standing foot stays
+    # glued to the mat while the pelvis and pointed kneecap drive deep forward into the bag
+    base_hip_x = None
+    for i, (b, tuck, thrust, lean) in enumerate(specs):
+        b = min(b, len(LMS) - 1)
+        rgb, a = img(b)
+        L = LMS[b].copy()
+        T = L.copy()
+        if tuck > 0:
+            # pick whichever leg is raised higher (smaller y = higher in image)
+            s_k = "l" if L[25, 1] < L[26, 1] else "r"
+            s_s = "r" if s_k == "l" else "l"
+            jk, js = J[s_k], J[s_s]
+            if i == 3:
+                hit_joint = jk["kn"]
+            hip, kn, an, he, to = L[jk["hip"]], L[jk["kn"]], L[jk["an"]], L[jk["he"]], L[jk["to"]]
+            th_len = max(float(np.linalg.norm(kn - hip)), 1.0)
+            sh_dir = norm(an - kn)
+            # isolate raised shin + foot below the knee, keeping kneecap and standing leg intact
+            d_sh = np.minimum(seg_dist(P, kn, an), np.minimum(seg_dist(P, an, to), seg_dist(P, he, to)))
+            d_ft = np.minimum(np.linalg.norm(P - an, axis=-1), np.linalg.norm(P - to, axis=-1))
+            d_st = np.minimum(seg_dist(P, L[js["hip"]], L[js["kn"]]),
+                              np.minimum(seg_dist(P, L[js["kn"]], L[js["an"]]), seg_dist(P, L[js["an"]], L[js["to"]])))
+            along_sh = (P - kn) @ sh_dir
+            in_shin = ((d_sh < 0.55 * th_len) | (d_ft < 0.55 * th_len)) & (d_sh < d_st) & (a > 10)
+            copy_w = in_shin.astype(np.float32) * np.clip((along_sh + 8.0) / 14.0, 0.0, 1.0)
+            erase_w = in_shin.astype(np.float32) * np.clip((along_sh - 2.0) / 8.0, 0.0, 1.0)
+            R_sh = rot_about(kn, tuck * face)
+            sr = cv2.warpAffine(rgb, R_sh, a.shape[::-1])
+            sa = cv2.warpAffine((a.astype(np.float32) * copy_w).astype(np.uint8), R_sh, a.shape[::-1])
+            a_base = (a.astype(np.float32) * (1.0 - erase_w)).astype(np.uint8)
+            rgb, a = paste(sr, sa, rgb, a_base)
+            for k in ("an", "he", "to"):
+                T[jk[k]] = (R_sh[:, :2] @ T[jk[k]]) + R_sh[:, 2]
+
+            # drive the whole body forward about the planted standing ankle: standing leg angles
+            # forward, hips thrust horizontally, and the raised thigh levels into a horizontal dagger
+            if thrust > 0:
+                st_ank = T[js["an"]]
+                R_tr = rot_about(st_ank, thrust * face)
+                rgb = cv2.warpAffine(rgb, R_tr, a.shape[::-1])
+                a = cv2.warpAffine(a, R_tr, a.shape[::-1])
+                for k in range(len(T)):
+                    T[k] = (R_tr[:, :2] @ T[k]) + R_tr[:, 2]
+
+            # lean ONLY the upper body back around the hips with wide waist overlap (zero slit)
+            hip_m = (T[23] + T[24]) / 2
+            hip_k, kn_k, an_k = T[jk["hip"]], T[jk["kn"]], T[jk["an"]]
+            d_leg = np.minimum(seg_dist(P, hip_k, kn_k), seg_dist(P, kn_k, an_k))
+            front_zone = np.clip(((P[..., 0] - hip_m[0]) * face - 0.28 * tb) / 10.0, 0.0, 1.0) * (P[..., 1] > hip_m[1] - 0.55 * tb)
+            not_leg_copy = np.clip((d_leg - 0.34 * th_len) / 8.0, 0.0, 1.0) * (1.0 - front_zone)
+            not_leg_erase = np.clip((d_leg - 0.58 * th_len) / 8.0, 0.0, 1.0) * (1.0 - front_zone)
+            upper = np.clip((hip_m[1] + 12.0 - P[..., 1]) / 12.0, 0.0, 1.0) * not_leg_copy
+            keep_low = 1.0 - np.clip((hip_m[1] - 14.0 - P[..., 1]) / 10.0, 0.0, 1.0) * not_leg_erase
+            R_up = rot_about(hip_m, -(lean + thrust) * face)
+            ur = cv2.warpAffine(rgb, R_up, a.shape[::-1])
+            ua = cv2.warpAffine((a.astype(np.float32) * upper).astype(np.uint8), R_up, a.shape[::-1])
+            a_low = (a.astype(np.float32) * keep_low).astype(np.uint8)
+            rgb, a = paste(rgb, a_low, ur, ua)
+            for k in range(23):
+                T[k] = (R_up[:, :2] @ T[k]) + R_up[:, 2]
+
+            # lock hip anchor to frame 2 so the standing foot stays planted while the knee surges deep
+            if i == 2:
+                base_hip_x = float((T[23, 0] + T[24, 0]) / 2)
+            elif i in (3, 4, 5) and base_hip_x is not None:
+                shift = base_hip_x - float((T[23, 0] + T[24, 0]) / 2)
+                T[23, 0] += shift
+                T[24, 0] += shift
+
+            # tame bright overhead glare on the raised thigh & kneecap so the dagger pops in ASCII
+            if thrust > 0:
+                kn_w = cv2.GaussianBlur(((d_leg < 0.48 * th_len) & (a > 40)).astype(np.float32), (0, 0), 2)
+                lab = cv2.cvtColor(rgb, cv2.COLOR_BGR2LAB).astype(np.float32)
+                darkened = 255.0 * np.power(np.clip(lab[..., 0] / 255.0, 0.0, 1.0), 1.34)
+                lab[..., 0] = lab[..., 0] * (1.0 - kn_w) + darkened * kn_w
+                rgb = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+        cv2.imwrite(os.path.join(out_dir, f"{i:03d}.png"), np.dstack([rgb, a]))
+        marks.append([[round(float(x), 1), round(float(y), 1)] for x, y in T])
+    json.dump({"name": "knee", "fps": fps, "size": clip["size"], "landmarks": marks,
+               "hit": {"frame": 4, "joint": hit_joint}}, open(os.path.join(out_dir, "clip.json"), "w"))
+    print("knee (dagger)", len(marks), "frames, hit 4")
+
+
+def mighty_teep(out_dir, donor_dir=None, donor_i=13):
+    """Build a sliding Muay Thai push kick (thip trong / Tawanchai sliding teep):
+    tight vertical-shin chamber coiled back onto the rear leg, explosive forward
+    slide + hip thrust into a ramrod-straight leg with a 90-deg dorsiflexed foot
+    stamp (_|) and downward counterbalance arm whip, then crisp re-chamber."""
+    face = facing(LMS)
+    tb = torso_len(LMS)
+    ref_i = min(5, len(LMS) - 1)
+    b0_rgb, b0_a = img(ref_i)
+    P = grid(b0_a.shape)
+
+    # load & colour-match the real extended sleeved arm + Twins glove for the downward counterbalance whip
+    arm_donor = None
+    if donor_dir:
+        dc = json.load(open(os.path.join(donor_dir, "clip.json")))
+        DLM = np.array(dc["landmarks"], np.float32)
+        dim = cv2.imread(os.path.join(donor_dir, f"{donor_i:03d}.png"), cv2.IMREAD_UNCHANGED)
+        if dim is not None:
+            DL = DLM[donor_i].copy()
+            if facing(DLM) != face:
+                dim = dim[:, ::-1].copy()
+                DL[:, 0] = dim.shape[1] - 1 - DL[:, 0]
+            fwd = np.array([face, 0.0], np.float32)
+            s_d = "l" if ((DL[19] - DL[11]) @ fwd) > ((DL[20] - DL[12]) @ fwd) else "r"
+            jd = J[s_d]
+            sh_d, el_d, fi_d = DL[jd["sh"]], DL[jd["el"]], DL[jd["fi"]]
+            u_d = max(float(np.linalg.norm(sh_d - el_d)), 1.0)
+            tip_d = fi_d + norm(fi_d - el_d) * 0.45 * u_d
+            Pd = grid(dim.shape[:2])
+            m = ((seg_dist(Pd, sh_d, el_d) < 0.34 * u_d) | (seg_dist(Pd, el_d, tip_d) < 0.34 * u_d)
+                 | (np.linalg.norm(Pd - fi_d, axis=-1) < 0.45 * u_d))
+            along_d = (Pd - sh_d) @ norm(fi_d - sh_d)
+            soft_d = np.clip((along_d + 0.04 * u_d) / (0.18 * u_d), 0.0, 1.0)
+            drgb0 = dim[..., :3].astype(np.float32)
+            da0 = (dim[..., 3].astype(np.float32) * m * soft_d).astype(np.uint8)
+            b_hsv = cv2.cvtColor(b0_rgb, cv2.COLOR_BGR2HSV)
+            d_hsv = cv2.cvtColor(dim[..., :3], cv2.COLOR_BGR2HSV)
+            b_cloth = (b0_a > 128) & (np.linalg.norm(P - LMS[ref_i][12], axis=-1) < 40) & (b_hsv[..., 0] > 75) & (b_hsv[..., 0] < 130)
+            d_cloth = (da0 > 128) & (d_hsv[..., 0] > 75) & (d_hsv[..., 0] < 130) & (d_hsv[..., 2] < 150)
+            if b_cloth.sum() > 20 and d_cloth.sum() > 20:
+                gain = np.clip(b0_rgb[b_cloth].mean(0) / (drgb0[d_cloth].mean(0) + 1), 0.65, 1.45)
+                cw = cv2.GaussianBlur(d_cloth.astype(np.float32), (0, 0), 2)[..., None]
+                drgb0 = np.clip(drgb0 * (1 - cw) + drgb0 * gain * cw, 0, 255)
+            # tame bright cyan gym glare on the donor sleeve so it blends seamlessly as matte navy
+            dh = cv2.cvtColor(drgb0.astype(np.uint8), cv2.COLOR_BGR2HSV).astype(np.float32)
+            glare = (dh[..., 0] > 70) & (dh[..., 0] < 135) & (dh[..., 2] > 85)
+            gw = cv2.GaussianBlur(glare.astype(np.float32), (0, 0), 2)
+            dh[..., 1] = dh[..., 1] * (1 - gw) + np.minimum(dh[..., 1], 75.0) * gw
+            dh[..., 2] = dh[..., 2] * (1 - gw) + np.minimum(dh[..., 2], 78.0) * gw
+            drgb0 = cv2.cvtColor(np.clip(dh, 0, 255).astype(np.uint8), cv2.COLOR_HSV2BGR)
+            d_lab = cv2.cvtColor(drgb0, cv2.COLOR_BGR2LAB).astype(np.float32)
+            d_lab[..., 0] = 255.0 * np.power(np.clip(d_lab[..., 0] / 255.0, 0.0, 1.0), 1.35)
+            drgb0 = cv2.cvtColor(np.clip(d_lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+            arm_len = float(np.linalg.norm(fi_d - sh_d)) * (tb / (torso_len(DLM) or 1)) * 0.90
+            arm_donor = (drgb0, da0, sh_d, fi_d, arm_len)
+
+    # (base_frame, tuck_chamber, thrust_rad, lean_rad, flex_rad, arm_whip, slide_px)
+    # coil back (-22 px) on tight vertical chamber -> slide forward (+32 px total!) into impact & push-through -> snap re-chamber
+    specs = [
+        (5,  0.00, 0.00, 0.00, 0.00, 0.00,   0.0),
+        (11, 0.55, 0.00, 0.06, 0.00, 0.00, -22.0),
+        (12, 0.00, 0.04, 0.10, 0.70, 0.45, -10.0),
+        (17, 0.00, 0.09, 0.16, 1.08, 0.95,  -4.0),
+        (17, 0.00, 0.13, 0.21, 1.12, 1.00,  +10.0),
+        (17, 0.00, 0.11, 0.18, 1.08, 0.92,  +8.0),
+        (11, 0.50, 0.00, 0.06, 0.00, 0.25,  -8.0),
+        (23, 0.00, 0.00, 0.03, 0.00, 0.00,  -3.0),
+        (5,  0.00, 0.00, 0.00, 0.00, 0.00,   0.0),
+    ]
+    marks = []
+    hit_joint = 31
+    for i, (b, tuck, thrust, lean, flex, whip, slide) in enumerate(specs):
+        b = min(b, len(LMS) - 1)
+        rgb, a = img(b)
+        L = LMS[b].copy()
+        T = L.copy()
+        if tuck > 0 or thrust > 0 or lean > 0:
+            s_k = "l" if L[27, 1] < L[28, 1] else "r"
+            s_s = "r" if s_k == "l" else "l"
+            jk, js = J[s_k], J[s_s]
+            if i == 3:
+                hit_joint = jk["to"]
+            # tighten chamber frames so the shin hangs vertically before the piston fires straight out
+            if tuck > 0:
+                hip, kn, an, he, to = L[jk["hip"]], L[jk["kn"]], L[jk["an"]], L[jk["he"]], L[jk["to"]]
+                th_len = max(float(np.linalg.norm(kn - hip)), 1.0)
+                sh_dir = norm(an - kn)
+                d_sh = np.minimum(seg_dist(P, kn, an), np.minimum(seg_dist(P, an, to), seg_dist(P, he, to)))
+                d_ft = np.minimum(np.linalg.norm(P - an, axis=-1), np.linalg.norm(P - to, axis=-1))
+                d_st = np.minimum(seg_dist(P, L[js["hip"]], L[js["kn"]]),
+                                  np.minimum(seg_dist(P, L[js["kn"]], L[js["an"]]), seg_dist(P, L[js["an"]], L[js["to"]])))
+                along_sh = (P - kn) @ sh_dir
+                in_shin = ((d_sh < 0.55 * th_len) | (d_ft < 0.55 * th_len)) & (d_sh < d_st) & (a > 10)
+                copy_w = in_shin.astype(np.float32) * np.clip((along_sh + 8.0) / 14.0, 0.0, 1.0)
+                erase_w = in_shin.astype(np.float32) * np.clip((along_sh - 2.0) / 8.0, 0.0, 1.0)
+                R_sh = rot_about(kn, tuck * face)
+                sr = cv2.warpAffine(rgb, R_sh, a.shape[::-1])
+                sa = cv2.warpAffine((a.astype(np.float32) * copy_w).astype(np.uint8), R_sh, a.shape[::-1])
+                a_base = (a.astype(np.float32) * (1.0 - erase_w)).astype(np.uint8)
+                rgb, a = paste(sr, sa, rgb, a_base)
+                for k in ("an", "he", "to"):
+                    T[jk[k]] = (R_sh[:, :2] @ T[jk[k]]) + R_sh[:, 2]
+
+            # forward hip thrust around the planted standing ankle
+            if thrust > 0:
+                st_ank = T[js["an"]]
+                R_tr = rot_about(st_ank, thrust * face)
+                rgb = cv2.warpAffine(rgb, R_tr, a.shape[::-1])
+                a = cv2.warpAffine(a, R_tr, a.shape[::-1])
+                for k in range(len(T)):
+                    T[k] = (R_tr[:, :2] @ T[k]) + R_tr[:, 2]
+
+            # dorsiflex the kicking foot (~65 deg upward) around the REAL visible ankle pixel
+            # (MediaPipe's ankle landmark floats ~25px past the foot on frame 17) so the flat sole (_|) stamps the bag
+            if flex > 0:
+                kn_k, an_k = T[jk["kn"]], T[jk["an"]]
+                sh_dir = norm(an_k - kn_k)
+                sh_nrm = np.array([-sh_dir[1], sh_dir[0]], np.float32)
+                along_all = (P - kn_k) @ sh_dir
+                perp_all = np.abs((P - kn_k) @ sh_nrm)
+                on_shin = (a > 40) & (along_all > 10.0) & (perp_all < 28.0)
+                if on_shin.any():
+                    tip_along = float(np.percentile(along_all[on_shin], 99))
+                    real_ank = kn_k + sh_dir * max(12.0, tip_along - 24.0)
+                    along_f = (P - real_ank) @ sh_dir
+                    near_f = (np.linalg.norm(P - real_ank, axis=-1) < 38.0) & (a > 10)
+                    f_copy = near_f.astype(np.float32) * np.clip((along_f + 6.0) / 8.0, 0.0, 1.0)
+                    f_erase = near_f.astype(np.float32) * np.clip((along_f - 1.0) / 5.0, 0.0, 1.0)
+                    R_ft = rot_about(real_ank, -flex * face)
+                    fr = cv2.warpAffine(rgb, R_ft, a.shape[::-1])
+                    fa = cv2.warpAffine((a.astype(np.float32) * f_copy).astype(np.uint8), R_ft, a.shape[::-1])
+                    a_nf = (a.astype(np.float32) * (1.0 - f_erase)).astype(np.uint8)
+                    rgb, a = paste(rgb, a_nf, fr, fa)
+                    T[jk["an"]] = real_ank
+                    T[jk["to"]] = real_ank + np.array([10.0 * face, -14.0], np.float32)
+
+            # lean torso/head slightly back around the hips as athletic counterbalance (wide waist overlap)
+            hip_m = (T[23] + T[24]) / 2
+            hip_k, kn_k, an_k, to_k = T[jk["hip"]], T[jk["kn"]], T[jk["an"]], T[jk["to"]]
+            th_len = max(float(np.linalg.norm(kn_k - hip_k)), 1.0)
+            d_leg = np.minimum(seg_dist(P, hip_k, kn_k), np.minimum(seg_dist(P, kn_k, an_k), seg_dist(P, an_k, to_k)))
+            if lean > 0:
+                front_zone = np.clip(((P[..., 0] - hip_m[0]) * face - 0.30 * tb) / 10.0, 0.0, 1.0) * (P[..., 1] > hip_m[1] - 0.55 * tb)
+                not_leg_copy = np.clip((d_leg - 0.34 * th_len) / 8.0, 0.0, 1.0) * (1.0 - front_zone)
+                not_leg_erase = np.clip((d_leg - 0.58 * th_len) / 8.0, 0.0, 1.0) * (1.0 - front_zone)
+                upper = np.clip((hip_m[1] + 12.0 - P[..., 1]) / 12.0, 0.0, 1.0) * not_leg_copy
+                keep_low = 1.0 - np.clip((hip_m[1] - 14.0 - P[..., 1]) / 10.0, 0.0, 1.0) * not_leg_erase
+                R_up = rot_about(hip_m, -(lean + thrust) * face)
+                ur = cv2.warpAffine(rgb, R_up, a.shape[::-1])
+                ua = cv2.warpAffine((a.astype(np.float32) * upper).astype(np.uint8), R_up, a.shape[::-1])
+                a_low = (a.astype(np.float32) * keep_low).astype(np.uint8)
+                rgb, a = paste(rgb, a_low, ur, ua)
+                for k in range(23):
+                    T[k] = (R_up[:, :2] @ T[k]) + R_up[:, 2]
+
+            # downward counterbalance arm whip past the hip (classic Muay Thai teep silhouette)
+            if whip > 0 and arm_donor is not None:
+                drgb0, da0, sh_d, fi_d, arm_len = arm_donor
+                sh = T[12] + np.array([2.0 * face, 3.0], np.float32)
+                ang = (0.30 + 1.62 * whip)  # whips down & past the back hip for athletic counterbalance
+                aim = norm(np.array([np.cos(ang) * face, np.sin(ang)], np.float32))
+                fist = sh + aim * arm_len
+                M = warp_onto(sh_d, fi_d, sh, fist)
+                wrgb = cv2.warpAffine(drgb0, M, a.shape[::-1])
+                wa = cv2.warpAffine(da0, M, a.shape[::-1]).astype(np.float32)
+                wa *= np.clip(((P - sh) @ aim + 6.0) / 14.0, 0.0, 1.0)
+                rgb, a = paste(rgb, a, wrgb, wa.astype(np.uint8))
+
+            # tame bright overhead glare on the horizontal kicking leg + flexed foot so it reads boldly in ASCII
+            if thrust > 0 or flex > 0:
+                leg_w = cv2.GaussianBlur((((d_leg < 0.45 * th_len) | (np.linalg.norm(P - an_k, axis=-1) < 0.50 * th_len)) & (a > 40)).astype(np.float32), (0, 0), 2)
+                lab = cv2.cvtColor(rgb, cv2.COLOR_BGR2LAB).astype(np.float32)
+                darkened = 255.0 * np.power(np.clip(lab[..., 0] / 255.0, 0.0, 1.0), 1.32)
+                lab[..., 0] = lab[..., 0] * (1.0 - leg_w) + darkened * leg_w
+                rgb = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+
+        # encode the coil-back (-22px) -> explosive forward slide (+10px) via the hip anchor that sprite() pins
+        if abs(slide) > 0.1:
+            T[23, 0] -= slide * face
+            T[24, 0] -= slide * face
+
+        cv2.imwrite(os.path.join(out_dir, f"{i:03d}.png"), np.dstack([rgb, a]))
+        marks.append([[round(float(x), 1), round(float(y), 1)] for x, y in T])
+    json.dump({"name": "teep", "fps": fps, "size": clip["size"], "landmarks": marks,
+               "hit": {"frame": 3, "joint": hit_joint}}, open(os.path.join(out_dir, "clip.json"), "w"))
+    print("teep (sliding push)", len(marks), "frames, hit 3")
+
+
 if move == "jab" and len(sys.argv) >= 6:
     cross_clip_jab(sys.argv[4], int(sys.argv[5]), out)
+    sys.exit(0)
+if move == "knee":
+    spear_knee(out)
+    sys.exit(0)
+if move == "teep":
+    mighty_teep(out, sys.argv[4] if len(sys.argv) >= 5 else None, int(sys.argv[5]) if len(sys.argv) >= 6 else 13)
     sys.exit(0)
 
 

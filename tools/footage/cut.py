@@ -1,12 +1,15 @@
-# Cut the fighter (red shorts) out of a window of real footage, steady the
-# handheld camera, give him a fuller build and shorter hair, and write the frames
+# Cut the fighter out of a window of real footage, steady the handheld camera,
+# restore the full head silhouette, give him a fuller build, and write the frames
 # plus their pose landmarks for the site.
-#   python cut.py <video> <t0> <t1> <out_dir>
-# Needs pose_landmarker_heavy.task and selfie_multiclass_256x256.tflite next to it.
+#   python cut.py <video> <t0> <t1> <out_dir> [hip_x hip_y]
+# Needs pose_landmarker_heavy.task and selfie_multiclass_256x256.tflite next to it
+# (or set POSE_MODEL / PARTS_MODEL).
 import sys, os, json, cv2, numpy as np, mediapipe as mp
 from mediapipe.tasks.python import vision, BaseOptions
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+MODEL = os.environ.get("POSE_MODEL") or os.path.join(HERE, "pose_landmarker_heavy.task")
+PARTS_MODEL = os.environ.get("PARTS_MODEL") or os.path.join(HERE, "selfie_multiclass_256x256.tflite")
 src, t0, t1, out = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), sys.argv[4]
 # optional: where his hips are in the first frame (0..1 of width, height), for a crowded room;
 # then he is followed by whoever's hips are nearest the last frame's. Without it: the red shorts.
@@ -15,11 +18,11 @@ os.makedirs(out, exist_ok=True)
 BOX_H = 360  # output frame height in px
 
 pose = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
-    base_options=BaseOptions(model_asset_path=os.path.join(HERE, "pose_landmarker_heavy.task")),
+    base_options=BaseOptions(model_asset_path=MODEL),
     running_mode=vision.RunningMode.VIDEO, num_poses=4, output_segmentation_masks=True,
     min_pose_detection_confidence=0.4, min_tracking_confidence=0.4))
 parts = vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
-    base_options=BaseOptions(model_asset_path=os.path.join(HERE, "selfie_multiclass_256x256.tflite")),
+    base_options=BaseOptions(model_asset_path=PARTS_MODEL),
     running_mode=vision.RunningMode.IMAGE, output_category_mask=True))
 HAIR, FACE_SKIN = 1, 3
 
@@ -47,46 +50,32 @@ def mask_of(m):
     return a[..., 0] if a.ndim == 3 else a
 
 
-def head_parts(rgb, L):
-    """Category mask (frame-sized) around the head, from the multiclass segmenter."""
-    H, W = rgb.shape[:2]
+def restore_head(rgb, alpha, L):
+    """Fill in crown/forehead/nose clipped by the coarse full-frame pose mask,
+    using the zoomed-in multiclass head segmenter (no skull squashing)."""
+    H, W = alpha.shape
     nose, sh = L[0], (L[11] + L[12]) / 2
     s = int(np.linalg.norm(nose - sh) * 1.6) + 20
     x0, y0 = int(max(0, nose[0] - s)), int(max(0, nose[1] - s))
     x1, y1 = int(min(W, nose[0] + s)), int(min(H, nose[1] + s))
+    if x1 <= x0 or y1 <= y0:
+        return alpha
     crop = np.ascontiguousarray(rgb[y0:y1, x0:x1])
     cat = parts.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=crop)).category_mask.numpy_view()
     cat = cv2.resize(np.squeeze(cat), (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
-    cat[cat == 0] = 255  # background, but only where the segmenter looked
-    full = np.zeros((H, W), np.uint8)
-    full[y0:y1, x0:x1] = cat
-    return full
-
-
-def shorter_hair(rgb, alpha, cat, eye_y):
-    """A shorter cut: squash the head above the eye line down toward the eyes
-    (and a little inward), so the hair sits close to the skull. Moving pixels
-    instead of deleting them leaves no holes and stays steady frame to frame."""
-    head = cv2.dilate(((cat == HAIR) | (cat == FACE_SKIN)).astype(np.uint8), np.ones((5, 5))) > 0
-    face = cat == FACE_SKIN
-    if face.sum() < 20: return rgb, alpha
-    hair = (cat == HAIR) & (alpha > 0)
-    glare = hair & (rgb.mean(axis=2) > 150)  # window light through the hair
-    if (hair & ~glare).sum() > 20:
-        rgb[glare] = np.median(rgb[hair & ~glare], axis=0).astype(np.uint8)
-    cx = np.where(face)[1].mean()
-    H, W = alpha.shape
-    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-    above = yy < eye_y
-    mapy = np.where(above, eye_y - (eye_y - yy) / 0.7, yy).astype(np.float32)
-    mapx = np.where(above, cx + (xx - cx) / 0.92, xx).astype(np.float32)
-    layer = (alpha * head).astype(np.uint8)
-    w_rgb = cv2.remap(rgb, mapx, mapy, cv2.INTER_LINEAR)
-    w_a = cv2.remap(layer, mapx, mapy, cv2.INTER_LINEAR, borderValue=0)
-    alpha = alpha.copy(); alpha[head & above] = 0
-    t = (w_a.astype(np.float32) / 255)[..., None]
-    rgb = (w_rgb * t + rgb * (1 - t)).astype(np.uint8)
-    return rgb, np.maximum(alpha, w_a)
+    raw = ((cat == HAIR) | (cat == FACE_SKIN)).astype(np.uint8)
+    # keep all hair/face components near his head center so disconnected hair+face stay intact while bystanders stay out
+    n_c, lab, _, cents = cv2.connectedComponentsWithStats(raw)
+    if n_c <= 1:
+        return alpha
+    hc = (L[0] + (L[7] + L[8]) / 2) / 2 - np.array([x0, y0])
+    keep = np.zeros(n_c, bool)
+    keep[1:] = np.linalg.norm(cents[1:] - hc, axis=1) < 0.65 * s
+    if not keep.any():
+        return alpha
+    hm = np.zeros((H, W), np.uint8)
+    hm[y0:y1, x0:x1] = cv2.GaussianBlur(keep[lab].astype(np.uint8) * 255, (5, 5), 0)
+    return np.maximum(alpha, hm)
 
 
 def drop_specks(alpha):
@@ -169,8 +158,7 @@ for i in range(n):
         cum = cum @ np.vstack([M, [0, 0, 1]])  # cur -> prev -> ... -> first
     prev_gray, prev_people = gray, people
 
-    cat = head_parts(rgb, L)
-    rgb, alpha = shorter_hair(rgb, alpha, cat, float(min(L[2][1], L[5][1])))
+    alpha = restore_head(rgb, alpha, L)
     rgb, alpha, (cx, kk) = fuller_build(rgb, alpha, L)
     alpha = drop_specks(alpha)
     L = widen_points(L, cx, kk)

@@ -14,7 +14,7 @@
  */
 import {
   clipPose, blendPose, strikeWeight, placed, view, strikePoint, duration, hitTime, reachShift, stepWeight, POWER, DEMO,
-  START_X, BAG, bagEnds, touches, backLimit, stepBag, hitBag, buildLut, lutIndex, ink, inkScale, hull, clampX, cellGrid,
+  START_X, BAG, bagEnds, touches, backLimit, stepBag, hitBag, canLand, demoTargetX, buildLut, lutIndex, ink, inkScale, hull, clampX, cellGrid,
 } from "./lib.js";
 
 // Real footage of the fighter when it is there (fighter.json + its sprite
@@ -57,7 +57,6 @@ const COL = {
   leatherHi: [222, 130, 108],
   strap: [26, 22, 20],
   steel: [120, 116, 110],
-  beam: [150, 124, 100],
   mat: [243, 240, 234],
   matHi: [170, 164, 156],
 };
@@ -154,9 +153,7 @@ const S = {
   shake: 0,
   landed: 0,
   lastInput: -Infinity,
-  drawn: null, // the footage clip and frame painted last, to spot a cut
-  warp: null, // { t0, sx, sy }: the stretch a cut starts from
-  idleFrom: 0, // when the idle loop last restarted, backdated to the idle frame the last strike ended on
+  idleFrom: 0, // when the idle loop last restarted, backdated to the idle frame after the last strike ended
   demoStep: 0,
   demoAt: 1600,
   acc: 0,
@@ -169,9 +166,17 @@ function strike(name, now, byUser) {
   else S.queued = name;
 }
 
+function hitOffset(clip) {
+  const p = clipPose(MOTION, clip, hitTime(clip)), raw = strikePoint(p, clip);
+  return [raw[0] - p.hips[0], raw[1], raw[2]];
+}
+
 function land(name, now) {
   const clip = clipOf(name);
-  const pt = strikePoint(placed(clipPose(MOTION, clip, hitTime(clip)), S.x + reachShift(MOTION, clip, S.x)), clip);
+  const p = clipPose(MOTION, clip, hitTime(clip)), off = hitOffset(clip);
+  // footage stays planted at S.x (no floor sliding); drawn fallback still uses reachShift
+  const pt = SHEETS ? [S.x + off[0], off[1], off[2]]
+    : strikePoint(placed(p, S.x + reachShift(MOTION, clip, S.x)), clip);
   if (!touches(pt, S.bag.theta)) return;
   const power = POWER[name];
   S.bag = hitBag(S.bag, pt, power);
@@ -188,26 +193,44 @@ function land(name, now) {
 }
 
 function update(now, dt) {
-  // Demo: when nobody has touched anything for a while, shadow-train.
+  if (S.hold) S.lastInput = now;
+  // Demo: stalk toward the bag between strikes and only throw when the strike will land.
   const demo = !reduceMotion && !FREEZE && now - S.lastInput > 5000;
-  if (demo && !S.move && now >= S.demoAt) {
-    const next = DEMO[S.demoStep++ % DEMO.length];
-    if (next) strike(next, now, false);
-    S.demoAt = now + (next ? duration(clipOf(next)) * 1000 + 150 : 900);
+  if (demo && !S.move) {
+    const next = DEMO[S.demoStep % DEMO.length];
+    const aimName = next ?? DEMO[(S.demoStep + 1) % DEMO.length] ?? "jab";
+    const aimClip = clipOf(aimName), off = hitOffset(aimClip), hitT = hitTime(aimClip);
+    const limit = backLimit(S.x);
+    const dx = demoTargetX(S.bag, off, hitT, limit) - S.x;
+    if (Math.abs(dx) > 0.005) S.x = clampX(S.x + Math.sign(dx) * Math.min(Math.abs(dx), 0.9 * dt));
+    if (now >= S.demoAt) {
+      if (!next) {
+        S.demoStep++;
+        S.demoAt = now + 700;
+      } else if (canLand(S.bag, S.x, off, hitT, backLimit(S.x))) {
+        strike(next, now, false);
+        S.demoStep++;
+        S.demoAt = now + duration(aimClip) * 1000 + 180;
+      }
+    }
   }
-  if (demo) S.x += (START_X - S.x) * Math.min(1, dt * 0.8); // drift back to range, no jump
 
   S.x = clampX(S.x + S.hold * 0.9 * dt);
 
   if (S.move) {
     const clip = clipOf(S.move.name);
-    const t = (now - S.move.t0) / 1000;
-    if (!S.move.hitDone && t >= hitTime(clip)) {
+    const t = (now - S.move.t0) / 1000, dur = duration(clip), hit = hitTime(clip);
+    if (!S.move.hitDone && t >= hit) {
       S.move.hitDone = true;
       land(S.move.name, now);
     }
-    if (t >= duration(clip)) {
-      S.idleFrom = now - (((clip.sprite?.back ?? -0.5) + 0.5) / MOTION.clips.idle.fps) * 1000; // mid-frame, so rounding never shows the frame before
+    // let a queued follow-up cancel the slow recovery tail shortly after impact, so combos feel snappy
+    const cancelAt = hit + Math.min(0.12, (dur - hit) * 0.35);
+    if (S.queued && S.move.hitDone && t >= cancelAt) {
+      S.move = { name: S.queued, t0: now, hitDone: false };
+      S.queued = null;
+    } else if (t >= dur) {
+      S.idleFrom = now - (((clip.sprite?.back ?? 0) + 1) / MOTION.clips.idle.fps) * 1000; // step straight into the next idle frame
       S.move = S.queued ? { name: S.queued, t0: now, hitDone: false } : null;
       S.queued = null;
     }
@@ -279,12 +302,13 @@ function paintBag(c) {
   const r = BAG.radius * (1 + S.bag.wobble * 0.12);
   const wob = S.bag.wobble * 0.03;
 
-  // Chain from the beam hook to a ring, then straps down to the bag's crown.
+  // Chain running off the top edge to the pivot, then swinging down to the bag's crown.
   const ring = [BAG.pivot[0] + (top[0] - BAG.pivot[0]) * 0.55, BAG.pivot[1] + (top[1] - BAG.pivot[1]) * 0.55];
+  const topY = Math.max(BAG.pivot[1], G.cam.oy / G.cam.scale + 0.2);
   c.strokeStyle = rgb(COL.steel);
   c.lineWidth = 0.022;
   c.setLineDash([0.035, 0.02]);
-  c.beginPath(); c.moveTo(BAG.pivot[0], BAG.pivot[1]); c.lineTo(ring[0], ring[1]); c.stroke();
+  c.beginPath(); c.moveTo(BAG.pivot[0], topY); c.lineTo(BAG.pivot[0], BAG.pivot[1]); c.lineTo(ring[0], ring[1]); c.stroke();
   c.setLineDash([]);
   c.strokeStyle = rgb(COL.strap);
   c.lineWidth = 0.025;
@@ -478,14 +502,11 @@ function paintFighter(c, pose) {
 
 // Frame k of a clip from its sprite sheet, feet on the floor, mirrored to face
 // the bag, with the hips of the clip's frame `ref` at world x.
-function sprite(c, clip, k, ref, x, alpha, wx = 1, wy = 1) {
+function sprite(c, clip, k, ref, x, alpha) {
   const { cell: [cw, ch], cols, mpp, dir, floor } = FIGHTER.sprite;
   const { sheet, cells, hip } = clip.sprite, i = cells[k];
   c.save();
   c.globalAlpha = alpha;
-  c.translate(x * YC, 0); // stretch about his hips on the floor (y = 0)
-  c.scale(wx, wy);
-  c.translate(-x * YC, 0);
   c.translate((x - hip[ref] * mpp * dir) * YC, floor * mpp);
   c.scale(mpp * dir * YC, -mpp);
   c.drawImage(SHEETS[sheet], (i % cols) * cw, Math.floor(i / cols) * ch, cw, ch, 0, 0, cw, ch);
@@ -497,49 +518,19 @@ function sprite(c, clip, k, ref, x, alpha, wx = 1, wy = 1) {
 function paintFootage(c, now) {
   if (FREEZE) return sprite(c, FREEZE.clip, FREEZE.k, FREEZE.k, S.x, 1);
   const idle = MOTION.clips.idle, last = idle.sprite.cells.length - 1;
-  const ti = reduceMotion ? 0 : (now - S.idleFrom) / 1000;
+  const ti = reduceMotion ? 0 : Math.max(0, (now - S.idleFrom) / 1000);
   const p = Math.floor(ti * idle.fps) % (2 * last);
   const ki = p <= last ? p : 2 * last - p; // forward, then back
-  // each idle frame's own hips sit at x: he bounces on the spot, and the strike,
-  // which starts from its first frame's hips, leaves from the same place
+  // each frame's own hips sit at S.x: feet stay planted on the mat, no floor sliding on strikes
   const clip = S.move ? clipOf(S.move.name) : idle;
   const k = S.move ? strikeFrame(clip, (now - S.move.t0) / 1000) : ki;
-  // Moves come from different shots: at a cut, draw the new frame stretched to the old
-  // frame's size, then let it relax, so the size change slides instead of jumping.
-  if (S.drawn && S.drawn.clip !== clip && !reduceMotion) {
-    const [w0, h0] = bodySize(S.drawn.clip, S.drawn.k), [w1, h1] = bodySize(clip, k);
-    S.warp = { t0: now, sx: clampRatio(w0 / w1), sy: clampRatio(h0 / h1) };
-  }
-  S.drawn = { clip, k };
-  const e = S.warp ? (1 - Math.min(1, (now - S.warp.t0) / WARP_MS)) ** 2 : 0;
-  sprite(c, clip, k, k, S.move ? footX(now) : S.x, 1, S.warp ? 1 + (S.warp.sx - 1) * e : 1, S.warp ? 1 + (S.warp.sy - 1) * e : 1);
-}
-
-const WARP_MS = 160;
-const clampRatio = (r) => Math.min(1.25, Math.max(0.8, r));
-// How wide (head, fists, ankles) and tall (crown) he is in a frame, in metres.
-function bodySize(clip, k) {
-  const f = clip.frames[k];
-  let lo = Infinity, hi = -Infinity;
-  for (const j of [3, 7, 11, 15, 20]) { lo = Math.min(lo, f[j * 3]); hi = Math.max(hi, f[j * 3]); }
-  return [Math.max(0.05, hi - lo), Math.max(0.05, f[4 * 3 + 1])];
+  sprite(c, clip, k, k, S.x, 1);
 }
 
 // For checking frames by eye: ?frame=jab:3 holds that frame of that move, demo off.
 const FREEZE = (([name, k] = []) => (SHEETS && MOTION.clips[name]?.sprite?.cells[+k] !== undefined ? { clip: MOTION.clips[name], k: +k } : null))(
   new URLSearchParams(location.search).get("frame")?.split(":"));
-const strikeFrame = (clip, t) => Math.min(clip.sprite.cells.length - 1, Math.floor(t * clip.fps));
-
-// Where the footage fighter's hips are drawn. The footage's own step in counts in
-// full up to impact, then eases back to x, so the move ends where the idle stands
-// (on the idle frame it resumes from).
-function footX(now) {
-  if (!S.move) return S.x;
-  const clip = clipOf(S.move.name), t = (now - S.move.t0) / 1000, k = strikeFrame(clip, t);
-  const { hip } = clip.sprite, { mpp, dir } = FIGHTER.sprite, sw = stepWeight(t, clip);
-  const travel = (hip[k] - hip[0]) * mpp * dir * (t < hitTime(clip) ? 1 : sw);
-  return S.x + reachShift(MOTION, clip, S.x) * sw + travel;
-}
+const strikeFrame = (clip, t) => Math.min(clip.sprite.cells.length - 1, Math.max(0, Math.round(t * clip.fps)));
 
 function paint(now, j) {
   const c = G.pctx, cam = G.cam;
@@ -559,25 +550,10 @@ function paint(now, j) {
   mat.addColorStop(1, rgb(BG));
   c.fillStyle = mat;
   c.fillRect(-3, -0.6, 7, 0.6);
-  c.fillStyle = rgb(COL.beam);
-  c.fillRect(-1.4, 3.02, 3.8, 0.12);
-  c.fillStyle = rgb(COL.beam, 1, 1.5);
-  c.fillRect(-1.4, 3.02, 3.8, 0.025);
-  c.strokeStyle = rgb(COL.strap);
-  c.lineWidth = 0.012;
-  c.beginPath(); c.moveTo(LAMP[0], 3.02); c.lineTo(LAMP[0], LAMP[1] + 0.12); c.stroke();
-  c.fillStyle = rgb([40, 44, 42]);
-  c.beginPath();
-  c.moveTo(LAMP[0] - 0.04, LAMP[1] + 0.13);
-  c.lineTo(LAMP[0] + 0.04, LAMP[1] + 0.13);
-  c.lineTo(LAMP[0] + 0.17, LAMP[1] - 0.02);
-  c.lineTo(LAMP[0] - 0.17, LAMP[1] - 0.02);
-  c.closePath();
-  c.fill();
 
   const [, bagEnd] = bagEnds(S.bag.theta);
   c.fillStyle = "rgba(40,30,20,0.3)";
-  c.beginPath(); c.ellipse(SHEETS ? footX(now) * YC : view(j.hips, YAW)[0], -0.04, 0.5, 0.05, 0, 0, Math.PI * 2); c.fill();
+  c.beginPath(); c.ellipse(SHEETS ? S.x * YC : view(j.hips, YAW)[0], -0.04, 0.5, 0.05, 0, 0, Math.PI * 2); c.fill();
   c.beginPath(); c.ellipse((bagEnd[0] + (bagEnd[0] - LAMP[0]) * 0.25) * YC, -0.04, 0.22, 0.04, 0, 0, Math.PI * 2); c.fill();
 
   paintBag(c);

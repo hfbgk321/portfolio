@@ -6,7 +6,7 @@
 // ----------------------------------------------------------------- clips
 // motion.json (tools/extract-motion.mjs) holds, per clip, frames of joint
 // positions: a flat [x, y, z, x, y, z, ...] in the order of motion.joints.
-export const POWER = { jab: 0.55, cross: 0.9, kick: 1.7, teep: 1.25, knee: 1.4 };
+export const POWER = { jab: 0.55, cross: 0.9, kick: 1.7, teep: 2.05, knee: 1.85 };
 
 export const duration = (clip) => (clip.frames.length - 1) / clip.fps;
 export const hitTime = (clip) => clip.hit.frame / clip.fps;
@@ -62,18 +62,24 @@ const down = (a) => [Math.sin(a), -Math.cos(a)];
 
 // ------------------------------------------------------------------- bag
 // A long Thai bag on a chain, swinging as a rigid pendulum about the pivot.
-export const BAG = { pivot: [1.12, 2.95], chain: 0.35, length: 2.0, radius: 0.17 }; // a long banana bag, to the knees
+export const BAG = { pivot: [0.88, 2.95], chain: 0.35, length: 2.0, radius: 0.17 }; // a long banana bag, to the knees
 const REACH = BAG.chain + BAG.length * 0.5; // pivot to the bag's middle
 export const START_X = 0; // where the fighter starts and the demo drifts back to
+
+// Near face of the bag at height y when swung to theta.
+export function bagFaceX(y, theta = 0) {
+  const [top, end] = bagEnds(theta);
+  return top[0] + ((end[0] - top[0]) * (top[1] - y)) / (top[1] - end[1]) - BAG.radius;
+}
 
 // How far to slide a strike thrown from x so it lands just into the bag's
 // face: short pad-range punches step in (at most STEP_MAX, so from far back
 // they miss), and a long teep up close holds back instead of going through.
-const SINK = 0.05;
-export const STEP_MAX = 0.4;
-export function reachShift(motion, clip, x) {
+const SINK = 0.075;
+export const STEP_MAX = 0.42;
+export function reachShift(motion, clip, x, theta = 0) {
   const hit = strikePoint(placed(clipPose(motion, clip, hitTime(clip)), x), clip);
-  return Math.min(STEP_MAX, BAG.pivot[0] - BAG.radius + SINK - hit[0]);
+  return Math.min(STEP_MAX, bagFaceX(hit[1], theta) + SINK - hit[0]);
 }
 
 // The step rides the strike: none at the start, all of it at impact, none by
@@ -84,8 +90,8 @@ export function stepWeight(t, clip) {
   return u * u * (3 - 2 * u);
 }
 
-// How far the fighter can step: up to the bag, and a long step back out of range.
-export const clampX = (x) => Math.min(START_X + 0.12, Math.max(START_X - 1.1, x));
+// How far the fighter can step: into knee/clinch range by the bag, and a long step back out of range.
+export const clampX = (x) => Math.min(START_X + 0.34, Math.max(START_X - 1.1, x));
 
 export function bagEnds(theta) {
   const d = down(theta);
@@ -100,8 +106,7 @@ export function bagEnds(theta) {
 export function touches(pt, theta) {
   const [top, end] = bagEnds(theta);
   if (pt[1] > top[1] || pt[1] < end[1] - BAG.radius || Math.abs(pt[2]) > BAG.radius + 0.3) return false;
-  const axisX = top[0] + ((end[0] - top[0]) * (top[1] - pt[1])) / (top[1] - end[1]);
-  return pt[0] >= axisX - BAG.radius - 0.07;
+  return pt[0] >= bagFaceX(pt[1], theta) - 0.07;
 }
 
 // The furthest back the bag can swing before it meets a fighter at x:
@@ -122,6 +127,30 @@ export function stepBag(s, dt, minTheta = -Infinity, damping = 0.55) {
   }
   const wobbleV = s.wobbleV + (-260 * s.wobble - 9 * s.wobbleV) * dt;
   return { theta, omega, wobble: s.wobble + wobbleV * dt, wobbleV };
+}
+
+// Predict the bag's state `seconds` from now at the same 240 Hz step scene.js uses.
+export function predictBag(s, seconds, minTheta = -Infinity, damping = 0.55) {
+  let out = s;
+  const steps = Math.max(0, Math.round(seconds * 240));
+  for (let i = 0; i < steps; i++) out = stepBag(out, 1 / 240, minTheta, damping);
+  return out;
+}
+
+// True when a strike with hip-relative impact offset `hitPt` thrown from `x`
+// will land on the bag at `hitT` (and 20 ms later, for 60 fps frame jitter)
+// without jamming past the bag's far side.
+export function canLand(bag, x, hitPt, hitT, minTheta = -Infinity) {
+  const b1 = predictBag(bag, hitT, minTheta);
+  const b2 = predictBag(b1, 0.02, minTheta);
+  const pt = [x + hitPt[0], hitPt[1], hitPt[2]];
+  return touches(pt, b1.theta) && touches(pt, b2.theta) && pt[0] <= bagFaceX(hitPt[1], b1.theta) + 0.2;
+}
+
+// Where the demo fighter should walk to land `hitPt` flush on the bag at `hitT`.
+export function demoTargetX(bag, hitPt, hitT, minTheta = -Infinity) {
+  const { theta } = predictBag(bag, hitT, minTheta);
+  return clampX(bagFaceX(hitPt[1], theta) + 0.06 - hitPt[0]);
 }
 
 // A strike at pt pushes the bag away from the fighter, harder the lower it

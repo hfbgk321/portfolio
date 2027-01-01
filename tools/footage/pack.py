@@ -12,7 +12,7 @@ NOSE_HEIGHT = 1.61  # metres, for a 1.72 m fighter
 DIR = -1  # every clip is turned to face left; the page mirrors him to face the bag
 COLS = 8
 # slower than filmed: at full speed a strike is a blink in text, and the short idle loop jitters
-SPEED = {"idle": 0.45, "jab": 0.55, "cross": 0.38, "knee": 0.5, "kick": 0.75, "teep": 0.8}
+SPEED = {"idle": 0.45, "jab": 0.80, "cross": 0.78, "knee": 0.65, "kick": 0.85, "teep": 0.68}
 NAMES = ["hips", "chest", "neck", "head", "crown", "lsh", "lel", "lwr", "lfist", "rsh", "rel", "rwr", "rfist",
          "lhip", "lknee", "lank", "lball", "ltoe", "rhip", "rknee", "rank", "rball", "rtoe"]
 FEET = [29, 30, 31, 32]
@@ -69,7 +69,7 @@ def hit_of(name, LM):
     if name in ("jab", "cross"):
         score = {k: hips[:, 0] - LM[:, j, 0] for k, j in {"lfist": 19, "rfist": 20}.items()}
     elif name == "knee":
-        score = {k: hips[:, 1] - LM[:, j, 1] for k, j in {"lknee": 25, "rknee": 26}.items()}
+        score = {k: hips[:, 0] - LM[:, j, 0] for k, j in {"lknee": 25, "rknee": 26}.items()}
     else:  # kick lands with the shin, teep with the foot
         cand = {"lank": 27, "rank": 28} if name == "kick" else {"ltoe": 31, "rtoe": 32}
         score = {k: hips[:, 0] - LM[:, j, 0] for k, j in cand.items()}
@@ -210,6 +210,16 @@ def main():
             idle_pose = pose(LM)
         else:
             hit = hit_of(name, LM)
+            # cap the hit joint's forward reach to actual visible dark ink on the hit frame
+            # so a landmark floating past a pale toe/glove never parks the fighter short of the bag
+            hk = hit["frame"]
+            cell = S[(hk // COLS) * ch:(hk // COLS + 1) * ch, (hk % COLS) * cw:(hk % COLS + 1) * cw]
+            xs = np.where((cell[..., 3] > 40) & (cv2.cvtColor(cell[..., :3], cv2.COLOR_BGR2GRAY) < 190))[1]
+            if len(xs):
+                vis_x = float((int(xs.min()) - (hip_ref + float(off[0]))) * mpp_ref * DIR)
+                ji = NAMES.index(hit["joint"]) * 3
+                if frames[hk][ji] > vis_x:
+                    frames[hk][ji] = round(vis_x, 3)
             # the idle frame closest to where the move ends: where the idle loop picks up
             sprite["back"] = int(np.argmin(np.abs(idle_pose - pose(LM[-1:])).sum((1, 2))))
         out[name] = {"fps": fps * SPEED.get(name, 1), "hit": hit, "sprite": sprite, "frames": frames}

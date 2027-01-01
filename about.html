@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fbfaf7">
+  <title>Jacky Chen</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    :root { --bg: #fbfaf7; --fg: #17140f; --fg-2: #6b6359; --fg-3: #9a9187; --line: rgba(23, 20, 15, 0.14); }
+    body { background: var(--bg); color: var(--fg); font: 15px/1.7 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+    a { color: inherit; text-decoration-color: var(--fg-3); text-underline-offset: 3px; }
+    a:hover { text-decoration-color: var(--fg); }
+    a:focus-visible { outline: 1px solid var(--fg); outline-offset: 2px; }
+
+    header { display: flex; justify-content: space-between; padding: max(1.5rem, env(safe-area-inset-top)) max(1.75rem, env(safe-area-inset-right)) 0 max(1.75rem, env(safe-area-inset-left)); }
+    header h1 { font-size: 16px; font-weight: 600; letter-spacing: 0.01em; line-height: 1.4; }
+    header h1 a, .out a { text-decoration: none; }
+    .out a { font-size: 13px; color: var(--fg-2); line-height: 1.4; }
+    .out a:hover { color: var(--fg); }
+    .out { display: grid; justify-items: end; gap: 0.15rem; }
+
+    main { max-width: 36rem; margin: 0 auto; padding: 4rem 1.75rem 6rem; }
+    section { scroll-margin-top: 2rem; }
+    p { margin-bottom: 1rem; }
+    hr { border: 0; border-top: 1px solid var(--line); margin: 2.5rem 0; }
+    h2 { font-size: 13px; font-weight: 400; color: var(--fg-3); margin-bottom: 0.6rem; }
+    .dim { color: var(--fg-3); }
+    .row { display: flex; justify-content: space-between; gap: 1.5rem; margin-bottom: 0.35rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1><a href="./">Jacky Chen</a></h1>
+    </div>
+    <nav class="out" aria-label="Elsewhere"><a href="https://www.linkedin.com/in/jacky-chen-sbu/">linkedin</a><a href="https://github.com/hfbgk321">github</a><a href="mailto:jacky.chen9846@gmail.com">email</a></nav>
+  </header>
+
+  <main>
+    <section id="about">
+      <p>Hi, I'm Jacky. I work at <a href="https://www.linklogistics.com/">Link Logistics</a>. Before that, <a href="https://www.bloomberg.com/company/">Bloomberg</a> and <a href="https://about.meta.com/">Meta</a>, and before that, <a href="https://www.stonybrook.edu/">Stony Brook</a>.</p>
+      <p>I've been doing Muay Thai for about a year. The guy on the front page is me, from my own gym footage, redrawn in letters.</p>
+      <p>I like learning things and getting a little better at them. Next up is robotics.</p>
+      <p>Feel free to <a href="mailto:jacky.chen9846@gmail.com">say hi</a>.</p>
+    </section>
+
+    <hr>
+
+    <section id="projects">
+      <h2>projects</h2>
+      <p class="row"><a href="./">ASCII heavy bag</a> <span class="dim">2027</span></p>
+      <p class="row">belacky.us, for a special someone <span class="dim">in progress</span></p>
+      <p class="row">Experimenting with robots <span class="dim">next</span></p>
+    </section>
+
+    <hr>
+
+    <section id="reading">
+      <h2>reading</h2>
+      <p class="row"><a href="https://alexanderomance.substack.com/p/the-art-of-audacity-how-to-get-everything">How to Get Everything You Ask For</a> <span class="dim">Alexander</span></p>
+      <p class="row">Red Rising series <span class="dim">Pierce Brown</span></p>
+    </section>
+  </main>
+</body>
+</html>
